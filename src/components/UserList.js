@@ -133,10 +133,7 @@ const UserList = ({ token, onSelectUser, onTrackAll }) => {
         setLastUpdated(new Date());
         setError('');
         
-        console.log('Data loaded successfully:', { 
-          users: userData.length, 
-          statuses: statusData.length 
-        });
+    
       }
     } catch (e) {
       console.error('Critical error fetching users:', e);

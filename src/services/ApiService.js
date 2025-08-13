@@ -26,7 +26,7 @@ const ApiService = {
   },
 
   async updateUser(userId, userData, token) {
-    console.log('Updating user:', userId, userData);
+
     const response = await fetch(`${this.baseUrl}/users/${userId}`, {
       method: 'PUT',
       headers: {
@@ -42,7 +42,6 @@ const ApiService = {
   },
 
   async deleteUser(userId, token) {
-    console.log('Deleting user:', userId);
     const response = await fetch(`${this.baseUrl}/users/${userId}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${token}` },
@@ -51,7 +50,6 @@ const ApiService = {
   },
 
   async assignDestination(userId, destinationData, token) {
-    console.log('Assigning destination:', userId, destinationData);
     const response = await fetch(`${this.baseUrl}/destination`, {
       method: 'POST',
       headers: {
@@ -61,7 +59,7 @@ const ApiService = {
       body: JSON.stringify({
         userId,
         ...destinationData,
-        date: new Date().toISOString().split('T')[0],
+        date: destinationData.date || new Date().toISOString(), 
       }),
     });
     if (!response.ok) {
@@ -71,7 +69,7 @@ const ApiService = {
   },
 
   async deleteDestination(userId, token) {
-    console.log('Deleting destination:', userId);
+  
     const response = await fetch(`${this.baseUrl}/destination/${userId}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${token}` },
@@ -94,7 +92,6 @@ const ApiService = {
     const response = await fetch(`${this.baseUrl}/tracking/${userId}`, {
       headers: { 'Authorization': `Bearer ${token}` },
     });
-    console.log('Tracking response status:', response.status);
     if (response.ok) return await response.json();
     throw new Error(`Failed to load tracking data: ${response.status}`);
   },
@@ -133,10 +130,8 @@ const ApiService = {
         avoidTolls: false
       };
 
-      console.log('Requesting route with Directions Service:', request);
 
       directionsService.route(request, (response, status) => {
-        console.log('Directions Service response:', { status, response });
         
         if (status === 'OK' && response.routes && response.routes.length > 0) {
           const route = response.routes[0];
@@ -159,7 +154,6 @@ const ApiService = {
             durationValue: leg.duration.value // seconds
           };
           
-          console.log('Processed route data:', routeData);
           resolve(routeData);
         } else {
           console.error('Directions service failed:', status);
@@ -172,7 +166,6 @@ const ApiService = {
   // Method 2: Alternative using fetch with CORS proxy (Fallback)
   async getRouteFallback(origin, destination) {
     if (!origin || !destination || isNaN(origin.lat) || isNaN(origin.lng) || isNaN(destination.lat) || isNaN(destination.lng)) {
-      console.log('Invalid route coordinates:', { origin, destination });
       throw new Error('Invalid or missing coordinates');
     }
 
@@ -180,12 +173,10 @@ const ApiService = {
     const proxyUrl = 'https://cors-anywhere.herokuapp.com/';
     const url = `${proxyUrl}https://maps.googleapis.com/maps/api/directions/json?origin=${origin.lat},${origin.lng}&destination=${destination.lat},${destination.lng}&key=${this.googleMapsApiKey}`;
     
-    console.log('Fetching route with fallback method:', url);
     
     try {
       const response = await fetch(url);
       const data = await response.json();
-      console.log('Route API response:', data);
       
       if (data.status === 'OK') {
         const route = data.routes[0];
@@ -193,7 +184,6 @@ const ApiService = {
         const polyline = route.overview_polyline.points;
         const points = this.decodePolyline(polyline);
         
-        console.log('Decoded route points:', points);
         
         if (!points || points.length === 0) {
           throw new Error('No valid route points found');
@@ -221,7 +211,6 @@ const ApiService = {
       throw new Error('Invalid or missing coordinates');
     }
 
-    console.log('Fetching route via backend:', { origin, destination });
     
     try {
       const response = await fetch(`${this.baseUrl}/route`, {
@@ -238,7 +227,6 @@ const ApiService = {
       
       if (response.ok) {
         const routeData = await response.json();
-        console.log('Backend route response:', routeData);
         return routeData;
       } else {
         const errorData = await response.json().catch(() => ({}));
@@ -253,7 +241,6 @@ const ApiService = {
 
   // Calculate simple straight-line distance (Fallback for route calculation)
   calculateStraightLineRoute(origin, destination) {
-    console.log('Calculating straight-line route:', { origin, destination });
     
     // Calculate distance using Haversine formula
     const R = 6371; // Earth's radius in km
@@ -333,17 +320,10 @@ const ApiService = {
 
   // Enhanced route method with fallbacks
   async getRouteWithFallback(origin, destination, token) {
-    console.log('Getting route with fallback strategy:', { origin, destination });
     
     try {
       // Method 1: Try backend first (if you have a backend route endpoint)
-      if (token) {
-        try {
-          return await this.getRouteViaBackend(origin, destination, token);
-        } catch (e) {
-          console.log('Backend route failed, trying client-side:', e.message);
-        }
-      }
+      
       
       // Method 2: Try Google Directions Service
       try {

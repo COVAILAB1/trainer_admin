@@ -296,8 +296,13 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
 
   // User icon colors for multi-user tracking
   const userIconColors = useMemo(() => [
-    'blue', 'red', 'green', 'yellow', 'purple', 'orange', 'pink', 'ltblue'
-  ], []);
+  'blue', 'red', 'green', 'yellow', 'purple', 'orange', 'pink', 'ltblue',
+  'indigo', 'teal', 'cyan', 'lime', 'amber', 'rose', 'violet', 'emerald',
+  'sky', 'fuchsia', 'slate', 'gray', 'zinc', 'neutral', 'stone', 'warmgray',
+  'coolgray', 'truegray', 'bluegray', 'lightgreen', 'darkblue', 'darkred',
+  'darkgreen', 'gold', 'silver', 'bronze', 'coral', 'salmon', 'mint',
+  'lavender', 'peach', 'turquoise'
+], []);
 
   const getUserIconColor = useCallback((userId, index) => {
     return userIconColors[index % userIconColors.length];
@@ -379,8 +384,8 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       mapClickListenerRef.current = map.addListener('click', (event) => {
         const lat = event.latLng.lat();
         const lng = event.latLng.lng();
-        
-        setNewDestination({ lat: lat.toString(), lng: lng.toString() });
+        const currentDate = newDestination.date;
+        setNewDestination({ lat: lat.toString(), lng: lng.toString(), date: currentDate });
         
         if (tempMarkerRef.current) {
           tempMarkerRef.current.setMap(null);
@@ -684,6 +689,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
     try {
       const lat = parseFloat(newDestination.lat);
       const lng = parseFloat(newDestination.lng);
+      const date = newDestination.date;
       
       if (isNaN(lat) || isNaN(lng)) {
         showToast('Invalid coordinates. Please select a location first.', 'error');
@@ -692,7 +698,8 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       
       await ApiService.assignDestination(
         user._id,
-        { latitude: lat, longitude: lng },
+        { latitude: lat, longitude: lng ,date},
+    
         token
       );
       
@@ -922,15 +929,8 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
                           <p className="text-sm text-gray-600">km/h</p>
                         </div>
                         
-                        <div className="bg-white border-2 border-dashed border-gray-300 rounded-xl p-4 text-center">
-                          <div className={`w-3 h-3 rounded-full mx-auto mb-2 ${statistics.hasDestination ? 'bg-green-500' : 'bg-red-500'}`}></div>
-                          <p className="text-sm text-gray-600">Destination {statistics.hasDestination ? 'Set' : 'None'}</p>
-                        </div>
+    
                         
-                        <div className="bg-white border-2 border-dashed border-gray-300 rounded-xl p-4 text-center">
-                          <div className={`w-3 h-3 rounded-full mx-auto mb-2 ${statistics.hasRoute ? 'bg-blue-500' : 'bg-gray-400'}`}></div>
-                          <p className="text-sm text-gray-600">Route {statistics.hasRoute ? 'Active' : 'None'}</p>
-                        </div>
                       </>
                     )}
                   </div>
@@ -954,85 +954,94 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
                     </div>
                   </div>
                 )}
-
-                {/* Destination Controls for Single User */}
-                {!isTrackingAll && (
-                  <div className="mb-6">
-                    <h3 className="text-sm font-semibold text-gray-700 mb-4">Destination Controls</h3>
-                    
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700 mb-2">Search Places</label>
-                        <input
-                          id="autocomplete"
-                          type="text"
-                          placeholder="Search for a place..."
-                          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
-                      
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700 mb-1">Latitude</label>
-                          <input
-                            type="number"
-                            step="any"
-                            placeholder="Lat"
-                            value={newDestination.lat}
-                            onChange={(e) => setNewDestination({ ...newDestination, lat: e.target.value })}
-                            className="w-full px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-gray-700 mb-1">Longitude</label>
-                          <input
-                            type="number"
-                            step="any"
-                            placeholder="Lng"
-                            value={newDestination.lng}
-                            onChange={(e) => setNewDestination({ ...newDestination, lng: e.target.value })}
-                            className="w-full px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          />
-                        </div>
-                      </div>
-                      
-                      <div className="grid grid-cols-1 gap-2">
-                        <button
-                          onClick={toggleSelectOnMap}
-                          className={`w-full py-2 px-3 rounded-lg text-sm font-medium transition-all duration-200 ${
-                            isSelectOnMapMode 
-                              ? 'bg-orange-500 hover:bg-orange-600 text-white' 
-                              : 'bg-purple-500 hover:bg-purple-600 text-white'
-                          }`}
-                        >
-                          {isSelectOnMapMode ? 'Cancel Selection' : 'Select on Map'}
-                        </button>
-                        
-                        <button
-                          onClick={handleAssignDestination}
-                          disabled={!newDestination.lat || !newDestination.lng}
-                          className="w-full bg-blue-500 hover:bg-blue-600 text-white py-2 px-3 rounded-lg text-sm font-medium disabled:bg-gray-300 disabled:cursor-not-allowed transition-all duration-200"
-                        >
-                          Assign Destination
-                        </button>
-                        
-                        <button
-                          onClick={handleDeleteDestination}
-                          className="w-full bg-red-500 hover:bg-red-600 text-white py-2 px-3 rounded-lg text-sm font-medium transition-all duration-200"
-                        >
-                          Clear Destination
-                        </button>
-                      </div>
-                      
-                      {isSelectOnMapMode && (
-                        <div className="bg-blue-50 text-blue-800 p-3 rounded-lg text-xs">
-                          💡 Click anywhere on the map to select your destination
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
+{/* Destination Controls for Single User */}
+{!isTrackingAll && (
+  <div className="mb-6">
+    <h3 className="text-sm font-semibold text-gray-700 mb-4">Destination Controls</h3>
+    
+    <div className="space-y-4">
+      <div>
+        <label className="block text-xs font-medium text-gray-700 mb-2">Search Places</label>
+        <input
+          id="autocomplete"
+          type="text"
+          placeholder="Search for a place..."
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+      </div>
+      
+      <div>
+        <label className="block text-xs font-medium text-gray-700 mb-1">Date (Required)</label>
+        <input
+          type="date"
+          required
+          value={newDestination.date || ''}
+          onChange={(e) => setNewDestination({ ...newDestination, date: e.target.value })}
+          className="w-full px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+      </div>
+      
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="block text-xs font-medium text-gray-700 mb-1">Latitude</label>
+          <input
+            type="number"
+            step="any"
+            placeholder="Lat"
+            value={newDestination.lat}
+            onChange={(e) => setNewDestination({ ...newDestination, lat: e.target.value })}
+            className="w-full px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-gray-700 mb-1">Longitude</label>
+          <input
+            type="number"
+            step="any"
+            placeholder="Lng"
+            value={newDestination.lng}
+            onChange={(e) => setNewDestination({ ...newDestination, lng: e.target.value })}
+            className="w-full px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+      </div>
+      
+      <div className="grid grid-cols-1 gap-2">
+        <button
+          onClick={toggleSelectOnMap}
+          className={`w-full py-2 px-3 rounded-lg text-sm font-medium transition-all duration-200 ${
+            isSelectOnMapMode 
+              ? 'bg-orange-500 hover:bg-orange-600 text-white' 
+              : 'bg-purple-500 hover:bg-purple-600 text-white'
+          }`}
+        >
+          {isSelectOnMapMode ? 'Cancel Selection' : 'Select on Map'}
+        </button>
+        
+        <button
+          onClick={() => handleAssignDestination({ ...newDestination })}
+          disabled={!newDestination.lat || !newDestination.lng || !newDestination.date}
+          className="w-full bg-blue-500 hover:bg-blue-600 text-white py-2 px-3 rounded-lg text-sm font-medium disabled:bg-gray-300 disabled:cursor-not-allowed transition-all duration-200"
+        >
+          Assign Destination
+        </button>
+        
+        <button
+          onClick={handleDeleteDestination}
+          className="w-full bg-red-500 hover:bg-red-600 text-white py-2 px-3 rounded-lg text-sm font-medium transition-all duration-200"
+        >
+          Clear Destination
+        </button>
+      </div>
+      
+      {isSelectOnMapMode && (
+        <div className="bg-blue-50 text-blue-800 p-3 rounded-lg text-xs">
+          💡 Click anywhere on the map to select your destination
+        </div>
+      )}
+    </div>
+  </div>
+)}
                 {/* Status Information */}
                 <div className="mb-6">
                   <h3 className="text-sm font-semibold text-gray-700 mb-4">

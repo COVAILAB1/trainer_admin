@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import UserList from './components/UserList';
 import MapView from './components/MapView';
-
+import './index.css'; // or './styles/tailwind.css'
 const App = () => {
   const [token, setToken] = useState(localStorage.getItem('token') || null);
   const [selectedUser, setSelectedUser] = useState(null);
@@ -51,7 +51,6 @@ const App = () => {
 
   // Handle single user selection
   const handleSelectUser = (user) => {
-    console.log('Single user selected:', user);
     setSelectedUser(user);
     setSelectedUsers([]);
     setIsTrackingAll(false);
@@ -59,7 +58,6 @@ const App = () => {
 
   // Handle track all users
   const handleTrackAll = (userIds, users) => {
-    console.log('Track all users called with:', { userIds, users });
     setSelectedUsers(users);
     setSelectedUser(null);
     setIsTrackingAll(true);
