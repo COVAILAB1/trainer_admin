@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import ApiService from '../services/ApiService';
-
 // Custom debounce hook
 const useDebounce = (value, delay) => {
   const [debouncedValue, setDebouncedValue] = useState(value);
@@ -294,20 +293,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
   // Debounced search filter
   const debouncedSearchFilter = useDebounce(searchFilter, 300);
 
-  // User icon colors for multi-user tracking
-  const userIconColors = useMemo(() => [
-  'blue', 'red', 'green', 'yellow', 'purple', 'orange', 'pink', 'ltblue',
-  'indigo', 'teal', 'cyan', 'lime', 'amber', 'rose', 'violet', 'emerald',
-  'sky', 'fuchsia', 'slate', 'gray', 'zinc', 'neutral', 'stone', 'warmgray',
-  'coolgray', 'truegray', 'bluegray', 'lightgreen', 'darkblue', 'darkred',
-  'darkgreen', 'gold', 'silver', 'bronze', 'coral', 'salmon', 'mint',
-  'lavender', 'peach', 'turquoise'
-], []);
-
-  const getUserIconColor = useCallback((userId, index) => {
-    return userIconColors[index % userIconColors.length];
-  }, [userIconColors]);
-
+ 
   // Toast notification helper
   const showToast = useCallback((message, type = 'info') => {
     setToast({ message, type, show: true });
@@ -418,7 +404,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
         mapClickListenerRef.current = null;
       }
     };
-  }, [map, isSelectOnMapMode, isTrackingAll, showToast]);
+  }, [map, isSelectOnMapMode, isTrackingAll, showToast, newDestination.date]);
 
   // Data fetching effect with optimized intervals
   useEffect(() => {
@@ -440,24 +426,36 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
   }, [isTrackingArmed, map, isTrackingAll, fetchAllUsersData, fetchSingleUserData]);
 
   // Single user map updates
-  useEffect(() => {
+ useEffect(() => {
     if (!map || isTrackingAll || !isTrackingArmed) return;
 
-    // Handle user location marker
+    // Handle user location marker with custom SVG and label
     if (userLocation) {
       const position = { lat: userLocation.latitude, lng: userLocation.longitude };
       
       if (!userMarkerRef.current) {
+        // Create custom marker with SVG icon
         userMarkerRef.current = new window.google.maps.Marker({
           position,
           map,
-          title: `User Location (${user?.name || 'Unknown'})`,
+          title: `${user?.name || 'User'} - Current Location`,
           icon: { 
-            url: 'http://maps.google.com/mapfiles/ms/icons/blue-dot.png',
-            scaledSize: new window.google.maps.Size(32, 32),
+            url: 'https://cdn-icons-png.flaticon.com/128/3439/3439472.png',
+            scaledSize: new window.google.maps.Size(40, 32),
+            anchor: new window.google.maps.Point(20, 40),
+            labelOrigin: new window.google.maps.Point(20, -15), // Position label above icon
+
           },
           zIndex: 1000,
+          label: {
+            text: user?.name || 'User',
+            color: '#1f2937',
+            fontSize: '12px',
+            fontWeight: 'bold',
+            className: 'user-marker-label'
+          }
         });
+        
       } else {
         userMarkerRef.current.setPosition(position);
       }
@@ -487,6 +485,24 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
           },
           zIndex: 999,
         });
+
+         // Add click listener to show destination info
+        destMarkerRef.current.addListener('click', () => {
+          const infoWindow = new window.google.maps.InfoWindow({
+           content: `
+              <div style="padding: 8px; font-family: 'Inter', sans-serif;">
+                <div style="font-weight: 600; color: #1f2937; margin-bottom: 4px;">Destination</div>
+                <div style="font-size: 12px; color: #6b7280;">
+                
+                  📍 ${destination.latitude.toFixed(6)}, ${destination.longitude.toFixed(6)}
+                </div>
+                ${destination.name ? `<div style="font-size: 12px; color: #059669; margin-top: 4px;">${destination.name}</div>` : ''}
+              </div>
+            `
+          });
+          infoWindow.open(map, destMarkerRef.current);
+        });
+        
       } else {
         destMarkerRef.current.setPosition(position);
       }
@@ -495,7 +511,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       destMarkerRef.current = null;
     }
 
-    // Handle route polyline
+    // Handle route polyline - THIS WAS MISSING IN YOUR CODE
     if (route && route.points && Array.isArray(route.points)) {
       if (polylineRef.current) {
         polylineRef.current.setMap(null);
@@ -513,9 +529,10 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       polylineRef.current.setMap(null);
       polylineRef.current = null;
     }
+
   }, [userLocation, destination, route, map, isTrackingAll, isTrackingArmed, user, hasInitiallyZoomedToUser]);
 
-  // Multi-user map updates with performance optimization
+  // 4. REPLACE: Multi-user map updates with better icon handling
   useEffect(() => {
     if (!isTrackingAll || !map || !isTrackingArmed) {
       // Clear all markers when not in multi-user mode
@@ -554,9 +571,8 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
 
     filteredUsersData.forEach((userData, index) => {
       const { user, destination, location, route } = userData;
-      const iconColor = getUserIconColor(user._id, index);
 
-      // Create user location marker
+      // Create user location marker with same SVG icon for all users
       if (location) {
         const userPosition = { lat: location.latitude, lng: location.longitude };
         
@@ -567,7 +583,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
               📍 ${location.latitude.toFixed(6)}, ${location.longitude.toFixed(6)}
             </div>
             <div style="font-size: 13px; color: #6b7280; margin-bottom: 6px;">
-              🚗 Speed: ${location.speed || 0} km/h
+              🚗 Speed: ${location.speed.toFixed(2)|| 0} km/h
             </div>
             ${route ? `
               <div style="font-size: 13px; color: #059669; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
@@ -587,12 +603,24 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
           position: userPosition,
           map,
           title: `${user.name} - Current Location`,
-          icon: { 
-            url: `http://maps.google.com/mapfiles/ms/icons/${iconColor}-dot.png`,
-            scaledSize: new window.google.maps.Size(32, 32),
+           icon: { 
+            url: 'https://cdn-icons-png.flaticon.com/128/3439/3439472.png',
+            scaledSize: new window.google.maps.Size(40, 32),
+            anchor: new window.google.maps.Point(20, 40),
+            labelOrigin: new window.google.maps.Point(20, -15), // Position label above icon
+
           },
           zIndex: 1000 + index,
+          label: {
+            text: user.name,
+            color: '#1f2937',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            className: 'user-marker-label'
+          }
         });
+
+  
 
         const infoWindow = new window.google.maps.InfoWindow({
           content: infoContent
@@ -609,7 +637,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
         hasValidLocation = true;
       }
 
-      // Create destination marker
+      // Create destination marker with click handler for name display
       if (destination) {
         const destPosition = { lat: destination.latitude, lng: destination.longitude };
         
@@ -622,6 +650,23 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
             scaledSize: new window.google.maps.Size(28, 28),
           },
           zIndex: 900 + index,
+        });
+
+        // Add click listener for destination info
+        destMarker.addListener('click', () => {
+          const destInfoWindow = new window.google.maps.InfoWindow({
+            content: `
+              <div style="padding: 8px; font-family: 'Inter', sans-serif;">
+                <div style="font-weight: 600; color: #1f2937; margin-bottom: 4px;">${user.name}'s Destination</div>
+                <div style="font-size: 12px; color: #6b7280;">
+                  📍 ${destination.latitude.toFixed(6)}, ${destination.longitude.toFixed(6)}
+                </div>
+                ${destination.name ? `<div style="font-size: 12px; color: #059669; margin-top: 4px;">${destination.name}</div>` : ''}
+              </div>
+            `
+          });
+          allInfoWindowsRef.current.forEach(iw => iw.close());
+          destInfoWindow.open(map, destMarker);
         });
 
         allDestMarkersRef.current.set(user._id, destMarker);
@@ -649,8 +694,29 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       map.fitBounds(bounds, { padding: 80 });
       setHasInitiallyZoomedToUser(true);
     }
-  }, [allUsersData, map, isTrackingAll, isTrackingArmed, hasInitiallyZoomedToUser, getUserIconColor, debouncedSearchFilter]);
+  }, [allUsersData, map, isTrackingAll, isTrackingArmed, hasInitiallyZoomedToUser, debouncedSearchFilter]);
 
+// 5. ADD: CSS for better label styling (add this after the component or in your CSS file)
+const labelStyles = `
+  .user-marker-label {
+    background: rgba(255, 255, 255, 0.95) !important;
+    padding: 2px 6px !important;
+    border-radius: 4px !important;
+    border: 1px solid #d1d5db !important;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1) !important;
+    font-family: 'Inter', sans-serif !important;
+    white-space: nowrap !important;
+  }
+`;
+useEffect(() => {
+  const style = document.createElement('style');
+  style.textContent = labelStyles;
+  document.head.appendChild(style);
+  
+  return () => {
+    document.head.removeChild(style);
+  };
+}, [labelStyles]);
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -860,11 +926,30 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
       </div>
 
       <div className="flex flex-col lg:flex-row h-[calc(100vh-5rem)]">
+        
         {/* Sidebar */}
         <div className={`bg-white shadow-lg border-r border-gray-200 transition-all duration-300 ${
           sidebarCollapsed ? 'w-0 lg:w-16' : 'w-full lg:w-80'
         } overflow-hidden`}>
           <div className="p-4 lg:p-6 h-full overflow-y-auto">
+            
+              {isTrackingAll && (
+                  <div className="mb-6">
+                    <h3 className="text-sm font-semibold text-gray-700 mb-2">Filter Users</h3>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        placeholder="Search users..."
+                        value={searchFilter}
+                        onChange={(e) => setSearchFilter(e.target.value)}
+                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <svg className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                      </svg>
+                    </div>
+                  </div>
+                )}
             {!sidebarCollapsed && (
               <>
                 {/* Statistics Cards */}
@@ -919,14 +1004,10 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
                       </>
                     ) : (
                       <>
+                      
                         <div className="bg-white border-2 border-dashed border-gray-300 rounded-xl p-4 text-center">
-                          <StatusIndicator status={userLocation ? 'foreground' : 'offline'} />
-                          <p className="text-sm text-gray-600 mt-2">Connection Status</p>
-                        </div>
-                        
-                        <div className="bg-white border-2 border-dashed border-gray-300 rounded-xl p-4 text-center">
-                          <p className="text-2xl font-bold text-gray-900">{statistics.speed}</p>
-                          <p className="text-sm text-gray-600">km/h</p>
+                       <p className="text-2xl font-bold text-gray-900">{statistics.speed.toFixed(2)}</p>             
+                        <p className="text-sm text-gray-600">km/h</p>
                         </div>
                         
     
@@ -937,23 +1018,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
                 </div>
 
                 {/* Search Filter for Multi-User Mode */}
-                {isTrackingAll && (
-                  <div className="mb-6">
-                    <h3 className="text-sm font-semibold text-gray-700 mb-2">Filter Users</h3>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        placeholder="Search users..."
-                        value={searchFilter}
-                        onChange={(e) => setSearchFilter(e.target.value)}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <svg className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                      </svg>
-                    </div>
-                  </div>
-                )}
+              
 {/* Destination Controls for Single User */}
 {!isTrackingAll && (
   <div className="mb-6">
@@ -1083,7 +1148,7 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
                           </div>
                           <div className="text-sm text-blue-600 space-y-1">
                             <p>{userLocation.latitude.toFixed(6)}, {userLocation.longitude.toFixed(6)}</p>
-                            <p>🚗 Speed: {userLocation.speed || 0} km/h</p>
+                            <p>🚗 Speed: {userLocation.speed.toFixed(2) || 0} km/h</p>
                           </div>
                         </div>
                       ) : (
@@ -1195,12 +1260,6 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
             </div>
           )}
           
-          {isTrackingAll && (
-            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-lg shadow-lg">
-              <p className="text-sm">Different colored markers represent different users. Click on markers for details.</p>
-            </div>
-          )}
-
           {/* Loading Indicator */}
           {loading && (
             <div className="absolute top-4 right-4 bg-white rounded-lg shadow-lg p-3 flex items-center space-x-2">
