@@ -1,6 +1,59 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import ApiService from '../services/ApiService';
 // Custom debounce hook
+const ZOOM_LEVELS = {
+  WORLD: 3,
+  COUNTRY: 6, 
+  REGION: 9,
+  CITY: 12,
+  STREET: 15,
+  BUILDING: 18
+};
+
+
+
+const FEATURE_VISIBILITY = {
+  SHOW_LABELS: 5,        // Show names at zoom 10+
+  SHOW_DESTINATIONS: 7,   // Show red dots at zoom 8+
+  SHOW_ROUTES: 7,        // Show routes at zoom 12+
+  SHOW_DETAILED_INFO: 14  // Show detailed popups at zoom 14+
+};
+const BATCH_SIZE = 50; // Process users in batches
+const MAX_VISIBLE_USERS = 200; // Allow up to 200 users
+const UPDATE_INTERVALS = {
+  SINGLE_USER: 3000,        // 3 seconds - you can change this
+  MULTI_USER_SMALL: 5000,   // 5 seconds for < 50 users
+  MULTI_USER_LARGE: 8000,   // 8 seconds for 50-99 users (reduced from 10s)
+  MULTI_USER_HUGE: 12000    // 12 seconds for 100+ users (reduced from 15s)
+};
+
+// Helper function to get max users for zoom level
+
+
+// Helper function to check feature visibility
+const shouldShowFeature = (zoom, feature) => {
+  return zoom >= FEATURE_VISIBILITY[feature];
+};
+const calculateDistance = (lat1, lng1, lat2, lng2) => {
+  const R = 6371; // Earth's radius in kilometers
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = 
+    Math.sin(dLat/2) * Math.sin(dLat/2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * 
+    Math.sin(dLng/2) * Math.sin(dLng/2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  const distance = R * c * 1000; // Convert to meters
+  return distance;
+};
+
+const isToday = (dateString) => {
+  if (!dateString) return false;
+  const today = new Date();
+  const checkDate = new Date(dateString);
+  return today.toDateString() === checkDate.toDateString();
+};
+
 const useDebounce = (value, delay) => {
   const [debouncedValue, setDebouncedValue] = useState(value);
   
@@ -17,7 +70,7 @@ const useDebounce = (value, delay) => {
   return debouncedValue;
 };
 
-// Custom hook for data management
+//fetch all userdata
 const useMapData = (userId, users, token, isTrackingAll, isTrackingArmed) => {
   const [userLocation, setUserLocation] = useState(null);
   const [destination, setDestination] = useState(null);
@@ -25,7 +78,106 @@ const useMapData = (userId, users, token, isTrackingAll, isTrackingArmed) => {
   const [allUsersData, setAllUsersData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [lastFetchTime, setLastFetchTime] = useState(0);
+  const [dataCache, setDataCache] = useState(new Map());
 
+  // Batch processing with Promise pooling
+  const processBatch = async (userBatch, token, batchIndex) => {
+    const batchPromises = userBatch.map(async (user) => {
+      const cacheKey = `${user._id}_${Math.floor(Date.now() / 30000)}`; // 30s cache
+      
+      if (dataCache.has(cacheKey)) {
+        return dataCache.get(cacheKey);
+      }
+
+      try {
+        const [destResponse, tracking] = await Promise.all([
+          ApiService.getUserDestination(user._id, token).catch(() => null),
+          ApiService.getUserTrackingData(user._id, token).catch(() => null),
+        ]);
+        
+        let routeData = null;
+        if (destResponse && tracking && batchIndex < 2) { // Only get routes for first 100 users
+          try {
+            routeData = await ApiService.getRouteWithFallback(
+              { lat: tracking.latitude, lng: tracking.longitude },
+              { lat: destResponse.latitude, lng: destResponse.longitude },
+              token
+            );
+          } catch (e) {
+            routeData = null;
+          }
+        }
+        
+        const result = {
+          user,
+          destination: destResponse,
+          location: tracking,
+          route: routeData,
+          lastUpdated: Date.now()
+        };
+
+        // Cache the result
+        setDataCache(prev => new Map(prev.set(cacheKey, result)));
+        return result;
+      } catch (e) {
+        return {
+          user,
+          destination: null,
+          location: null,
+          route: null,
+          error: e.message
+        };
+      }
+    });
+    
+    return Promise.all(batchPromises);
+  };
+
+  const fetchAllUsersData = useCallback(async () => {
+    if (!isTrackingAll || !users?.length || !isTrackingArmed) return;
+    
+    const now = Date.now();
+    const timeSinceLastFetch = now - lastFetchTime;
+    const minInterval = users.length >= 100 ? UPDATE_INTERVALS.MULTI_USER_HUGE :
+                      users.length >= 50 ? UPDATE_INTERVALS.MULTI_USER_LARGE :
+                      UPDATE_INTERVALS.MULTI_USER_SMALL;
+    
+    if (timeSinceLastFetch < minInterval) return;
+    
+    try {
+      setLoading(true);
+      setError('');
+      
+      // Limit users and process in batches
+      const limitedUsers = users.slice(0, MAX_VISIBLE_USERS);
+      const batches = [];
+      for (let i = 0; i < limitedUsers.length; i += BATCH_SIZE) {
+        batches.push(limitedUsers.slice(i, i + BATCH_SIZE));
+      }
+      
+      // Process batches with controlled concurrency
+      const allResults = [];
+      for (let i = 0; i < batches.length; i++) {
+        const batchResults = await processBatch(batches[i], token, i);
+        allResults.push(...batchResults);
+        
+        // Small delay between batches to prevent overwhelming the server
+        if (i < batches.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+      
+      setAllUsersData(allResults);
+      setLastFetchTime(now);
+    } catch (e) {
+      setError(e.message || 'Failed to fetch users data');
+    } finally {
+      setLoading(false);
+    }
+  }, [isTrackingAll, users, isTrackingArmed, lastFetchTime, processBatch, token]);
+
+  // Original fetchSingleUserData remains the same
   const fetchSingleUserData = useCallback(async () => {
     if (!userId || isTrackingAll || !isTrackingArmed) return;
     
@@ -62,58 +214,6 @@ const useMapData = (userId, users, token, isTrackingAll, isTrackingArmed) => {
     }
   }, [userId, token, isTrackingAll, isTrackingArmed]);
 
-  const fetchAllUsersData = useCallback(async () => {
-    if (!isTrackingAll || !users?.length || !isTrackingArmed) return;
-    
-    try {
-      setLoading(true);
-      setError('');
-      
-      const allPromises = users.map(async (user) => {
-        try {
-          const [destResponse, tracking] = await Promise.all([
-            ApiService.getUserDestination(user._id, token).catch(() => null),
-            ApiService.getUserTrackingData(user._id, token).catch(() => null),
-          ]);
-          
-          let routeData = null;
-          if (destResponse && tracking) {
-            try {
-              routeData = await ApiService.getRouteWithFallback(
-                { lat: tracking.latitude, lng: tracking.longitude },
-                { lat: destResponse.latitude, lng: destResponse.longitude },
-                token
-              );
-            } catch (e) {
-              routeData = null;
-            }
-          }
-          
-          return {
-            user,
-            destination: destResponse,
-            location: tracking,
-            route: routeData
-          };
-        } catch (e) {
-          return {
-            user,
-            destination: null,
-            location: null,
-            route: null
-          };
-        }
-      });
-      
-      const results = await Promise.all(allPromises);
-      setAllUsersData(results);
-    } catch (e) {
-      setError(e.message || 'Failed to fetch users data');
-    } finally {
-      setLoading(false);
-    }
-  }, [users, token, isTrackingAll, isTrackingArmed]);
-
   return {
     userLocation,
     destination,
@@ -125,9 +225,12 @@ const useMapData = (userId, users, token, isTrackingAll, isTrackingArmed) => {
     setDestination,
     setRoute,
     fetchSingleUserData,
-    fetchAllUsersData
+    fetchAllUsersData,
+    userCount: users?.length || 0,
+    visibleUserCount: Math.min(users?.length || 0, MAX_VISIBLE_USERS)
   };
 };
+
 
 // Memoized components
 const UserStatCard = React.memo(({ title, value, icon, color, subtitle }) => (
@@ -407,23 +510,33 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
   }, [map, isSelectOnMapMode, isTrackingAll, showToast, newDestination.date]);
 
   // Data fetching effect with optimized intervals
-  useEffect(() => {
-    if (!isTrackingArmed || !map) return;
+useEffect(() => {
+  if (!isTrackingArmed || !map) return;
 
-    const fetchData = isTrackingAll ? fetchAllUsersData : fetchSingleUserData;
+  const fetchData = isTrackingAll ? fetchAllUsersData : fetchSingleUserData;
+  
+  // Initial fetch
+  fetchData();
+  
+  // Dynamic interval based on user count
+  const getUpdateInterval = () => {
+    if (!isTrackingAll) return UPDATE_INTERVALS.SINGLE_USER;
     
-    // Initial fetch
-    fetchData();
-    
-    // Set up interval
-    updateIntervalRef.current = setInterval(fetchData, isTrackingAll ? 5000 : 3000);
-    
-    return () => {
-      if (updateIntervalRef.current) {
-        clearInterval(updateIntervalRef.current);
-      }
-    };
-  }, [isTrackingArmed, map, isTrackingAll, fetchAllUsersData, fetchSingleUserData]);
+    const userCount = users?.length || 0;
+    if (userCount >= 100) return UPDATE_INTERVALS.MULTI_USER_HUGE;
+    if (userCount >= 50) return UPDATE_INTERVALS.MULTI_USER_LARGE;
+    return UPDATE_INTERVALS.MULTI_USER_SMALL;
+  };
+  
+  const interval = getUpdateInterval();
+  updateIntervalRef.current = setInterval(fetchData, interval);
+  
+  return () => {
+    if (updateIntervalRef.current) {
+      clearInterval(updateIntervalRef.current);
+    }
+  };
+}, [isTrackingArmed, map, isTrackingAll, fetchAllUsersData, fetchSingleUserData, users]);
 
   // Single user map updates
  useEffect(() => {
@@ -533,29 +646,9 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
   }, [userLocation, destination, route, map, isTrackingAll, isTrackingArmed, user, hasInitiallyZoomedToUser]);
 
   // 4. REPLACE: Multi-user map updates with better icon handling
-  useEffect(() => {
-    if (!isTrackingAll || !map || !isTrackingArmed) {
-      // Clear all markers when not in multi-user mode
-      allUserMarkersRef.current.forEach(marker => marker.setMap(null));
-      allDestMarkersRef.current.forEach(marker => marker.setMap(null));
-      allPolylinesRef.current.forEach(polyline => polyline.setMap(null));
-      allInfoWindowsRef.current.forEach(infoWindow => infoWindow.close());
-      
-      allUserMarkersRef.current.clear();
-      allDestMarkersRef.current.clear();
-      allPolylinesRef.current.clear();
-      allInfoWindowsRef.current.clear();
-      return;
-    }
-
-    // Filter users based on search
-    const filteredUsersData = debouncedSearchFilter
-      ? allUsersData.filter(userData => 
-          userData.user.name.toLowerCase().includes(debouncedSearchFilter.toLowerCase())
-        )
-      : allUsersData;
-
-    // Clear existing markers
+useEffect(() => {
+  if (!isTrackingAll || !map || !isTrackingArmed) {
+    // Clear all markers when not in multi-user mode
     allUserMarkersRef.current.forEach(marker => marker.setMap(null));
     allDestMarkersRef.current.forEach(marker => marker.setMap(null));
     allPolylinesRef.current.forEach(polyline => polyline.setMap(null));
@@ -565,136 +658,239 @@ const MapView = ({ user, users, token, isTrackingAll = false }) => {
     allDestMarkersRef.current.clear();
     allPolylinesRef.current.clear();
     allInfoWindowsRef.current.clear();
+    return;
+  }
 
-    const bounds = new window.google.maps.LatLngBounds();
-    let hasValidLocation = false;
-
-    filteredUsersData.forEach((userData, index) => {
-      const { user, destination, location, route } = userData;
-
-      // Create user location marker with same SVG icon for all users
-      if (location) {
-        const userPosition = { lat: location.latitude, lng: location.longitude };
-        
-        const infoContent = `
-          <div style="padding: 12px; min-width: 220px; font-family: 'Inter', system-ui, sans-serif;">
-            <div style="font-weight: 600; color: #1f2937; margin-bottom: 6px; font-size: 16px;">${user.name}</div>
-            <div style="font-size: 13px; color: #6b7280; margin-bottom: 3px;">
-              📍 ${location.latitude.toFixed(6)}, ${location.longitude.toFixed(6)}
-            </div>
-            <div style="font-size: 13px; color: #6b7280; margin-bottom: 6px;">
-              🚗 Speed: ${location.speed.toFixed(2)|| 0} km/h
-            </div>
-            ${route ? `
-              <div style="font-size: 13px; color: #059669; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
-                📏 Distance: ${route.distanceText || (route.distance ? route.distance.toFixed(2) + ' km' : 'N/A')}<br/>
-                ⏱️ ETA: ${route.duration || 'N/A'}
-                ${route.isStraightLine ? '<br/><span style="color: #f59e0b; font-size: 11px;">⚠️ Straight-line estimate</span>' : ''}
-              </div>
-            ` : destination ? `
-              <div style="font-size: 13px; color: #dc2626; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
-                🎯 Destination set (no route data)
-              </div>
-            ` : ''}
-          </div>
-        `;
-
-        const userMarker = new window.google.maps.Marker({
-          position: userPosition,
-          map,
-          title: `${user.name} - Current Location`,
-           icon: { 
-            url: 'https://cdn-icons-png.flaticon.com/128/3439/3439472.png',
-            scaledSize: new window.google.maps.Size(40, 32),
-            anchor: new window.google.maps.Point(20, 40),
-            labelOrigin: new window.google.maps.Point(20, -15), // Position label above icon
-
-          },
-          zIndex: 1000 + index,
-          label: {
-            text: user.name,
-            color: '#1f2937',
-            fontSize: '11px',
-            fontWeight: 'bold',
-            className: 'user-marker-label'
-          }
-        });
-
+  // Get map bounds for viewport culling
+  const bounds = map.getBounds();
+  const zoom = map.getZoom();
   
+  // Filter users based on search and viewport
+  let filteredUsersData = debouncedSearchFilter
+    ? allUsersData.filter(userData => 
+        userData.user.name.toLowerCase().includes(debouncedSearchFilter.toLowerCase())
+      )
+    : allUsersData;
 
-        const infoWindow = new window.google.maps.InfoWindow({
-          content: infoContent
-        });
-
-        userMarker.addListener('click', () => {
-          allInfoWindowsRef.current.forEach(iw => iw.close());
-          infoWindow.open(map, userMarker);
-        });
-
-        allUserMarkersRef.current.set(user._id, userMarker);
-        allInfoWindowsRef.current.set(user._id, infoWindow);
-        bounds.extend(userPosition);
-        hasValidLocation = true;
-      }
-
-      // Create destination marker with click handler for name display
-      if (destination) {
-        const destPosition = { lat: destination.latitude, lng: destination.longitude };
-        
-        const destMarker = new window.google.maps.Marker({
-          position: destPosition,
-          map,
-          title: `${user.name} - Destination`,
-          icon: { 
-            url: 'http://maps.google.com/mapfiles/ms/icons/red-dot.png',
-            scaledSize: new window.google.maps.Size(28, 28),
-          },
-          zIndex: 900 + index,
-        });
-
-        // Add click listener for destination info
-        destMarker.addListener('click', () => {
-          const destInfoWindow = new window.google.maps.InfoWindow({
-            content: `
-              <div style="padding: 8px; font-family: 'Inter', sans-serif;">
-                <div style="font-weight: 600; color: #1f2937; margin-bottom: 4px;">${user.name}'s Destination</div>
-                <div style="font-size: 12px; color: #6b7280;">
-                  📍 ${destination.latitude.toFixed(6)}, ${destination.longitude.toFixed(6)}
-                </div>
-                ${destination.name ? `<div style="font-size: 12px; color: #059669; margin-top: 4px;">${destination.name}</div>` : ''}
-              </div>
-            `
-          });
-          allInfoWindowsRef.current.forEach(iw => iw.close());
-          destInfoWindow.open(map, destMarker);
-        });
-
-        allDestMarkersRef.current.set(user._id, destMarker);
-        bounds.extend(destPosition);
-        hasValidLocation = true;
-      }
-
-      // Create route polyline
-      if (route && route.points && Array.isArray(route.points)) {
-        const polyline = new window.google.maps.Polyline({
-          path: route.points,
-          strokeColor: route.isStraightLine ? '#FFA500' : '#FF0000',
-          strokeOpacity: 0.6,
-          strokeWeight: route.isStraightLine ? 2 : 3,
-          map,
-          zIndex: 100 + index,
-        });
-
-        allPolylinesRef.current.set(user._id, polyline);
-      }
+  // Viewport culling - only show users in current view + buffer
+  if (bounds && zoom > 8) { // Only cull at reasonable zoom levels
+    filteredUsersData = filteredUsersData.filter(userData => {
+      if (!userData.location) return false;
+      const position = new window.google.maps.LatLng(
+        userData.location.latitude, 
+        userData.location.longitude
+      );
+      return bounds.contains(position);
     });
+  }
 
-    // Fit bounds to show all users if we have valid locations
-    if (hasValidLocation && !hasInitiallyZoomedToUser) {
-      map.fitBounds(bounds, { padding: 80 });
-      setHasInitiallyZoomedToUser(true);
+  // Limit visible markers based on zoom level and performance
+  const maxMarkersForZoom = zoom > 12 ? MAX_VISIBLE_USERS : 
+                           zoom > 10 ? 75 : 
+                           zoom > 8 ? 50 : 30; // Slightly increased minimum
+  
+  filteredUsersData = filteredUsersData.slice(0, maxMarkersForZoom);
+
+  // Clear existing markers efficiently
+  const markersToRemove = [];
+  allUserMarkersRef.current.forEach((marker, userId) => {
+    if (!filteredUsersData.some(userData => userData.user._id === userId)) {
+      markersToRemove.push(userId);
     }
-  }, [allUsersData, map, isTrackingAll, isTrackingArmed, hasInitiallyZoomedToUser, debouncedSearchFilter]);
+  });
+  
+  markersToRemove.forEach(userId => {
+    const marker = allUserMarkersRef.current.get(userId);
+    const destMarker = allDestMarkersRef.current.get(userId);
+    const polyline = allPolylinesRef.current.get(userId);
+    const infoWindow = allInfoWindowsRef.current.get(userId);
+    
+    if (marker) marker.setMap(null);
+    if (destMarker) destMarker.setMap(null);
+    if (polyline) polyline.setMap(null);
+    if (infoWindow) infoWindow.close();
+    
+    allUserMarkersRef.current.delete(userId);
+    allDestMarkersRef.current.delete(userId);
+    allPolylinesRef.current.delete(userId);
+    allInfoWindowsRef.current.delete(userId);
+  });
+
+  const mapBounds = new window.google.maps.LatLngBounds();
+  let hasValidLocation = false;
+
+  // Process visible users with requestAnimationFrame for smoother rendering
+  const processUsers = async () => {
+    for (let i = 0; i < filteredUsersData.length; i += 10) {
+      const batch = filteredUsersData.slice(i, i + 10);
+      
+      await new Promise(resolve => {
+        requestAnimationFrame(() => {
+          batch.forEach((userData, batchIndex) => {
+            const { user, destination, location, route } = userData;
+            const globalIndex = i + batchIndex;
+
+            // Create/update user location marker
+            if (location) {
+              const userPosition = { lat: location.latitude, lng: location.longitude };
+              
+              let userMarker = allUserMarkersRef.current.get(user._id);
+              
+              if (!userMarker) {
+                // Create info content based on zoom level
+                const infoContent = shouldShowFeature(zoom, 'SHOW_DETAILED_INFO') ? `
+                  <div style="padding: 12px; min-width: 220px; font-family: system-ui;">
+                    <div style="font-weight: 600; color: #1f2937; margin-bottom: 6px; font-size: 16px;">${user.name}</div>
+                    <div style="font-size: 13px; color: #6b7280; margin-bottom: 3px;">
+                      📍 ${location.latitude.toFixed(6)}, ${location.longitude.toFixed(6)}
+                    </div>
+                    <div style="font-size: 13px; color: #6b7280; margin-bottom: 6px;">
+                      🚗 Speed: ${location.speed?.toFixed(2) || 0} km/h
+                    </div>
+                    ${route ? `
+                      <div style="font-size: 13px; color: #059669; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
+                        📏 Distance: ${route.distanceText || (route.distance ? route.distance.toFixed(2) + ' km' : 'N/A')}<br/>
+                        ⏱️ ETA: ${route.duration || 'N/A'}
+                        ${route.isStraightLine ? '<br/><span style="color: #5b1100ff; font-size: 11px;">⚠️ Straight-line estimate</span>' : ''}
+                      </div>
+                    ` : destination ? `
+                      <div style="font-size: 13px; color: #dc2626; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
+                        🎯 Destination set (no route data)
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : `
+                  <div style="padding: 8px; font-family: system-ui;">
+                    <div style="font-weight: 600; margin-bottom: 4px;">${user.name}</div>
+                    <div style="font-size: 12px; color: #666;">
+                      Speed: ${location.speed?.toFixed(1) || 0} km/h
+                    </div>
+                  </div>
+                `;
+
+                // Dynamic icon size based on zoom
+                const iconSize = zoom >= ZOOM_LEVELS.CITY ? 32 : 
+                               zoom >= ZOOM_LEVELS.REGION ? 28 : 24;
+
+                userMarker = new window.google.maps.Marker({
+                  position: userPosition,
+                  map,
+                  title: user.name,
+                  icon: { 
+                    url: 'https://cdn-icons-png.flaticon.com/128/3439/3439472.png',
+                    scaledSize: new window.google.maps.Size(iconSize, Math.round(iconSize * 0.875)),
+                    anchor: new window.google.maps.Point(iconSize/2, Math.round(iconSize * 0.875)),
+                    labelOrigin: new window.google.maps.Point(iconSize/2, -8),
+                  },
+                  label: shouldShowFeature(zoom, 'SHOW_LABELS') ? {
+                    text: user.name.length > 10 ? user.name.substring(0, 10) + '...' : user.name,
+                    color: '#1f2937',
+                    fontSize: zoom >= ZOOM_LEVELS.CITY ? '12px' : '10px',
+                    fontWeight: 'bold',
+                    className: 'user-marker-label'
+                  } : null,
+                  zIndex: 1000 + globalIndex,
+                  optimized: !shouldShowFeature(zoom, 'SHOW_LABELS'), // Optimize when no labels
+                });
+
+                // Throttled click handler
+                let clickTimeout;
+                userMarker.addListener('click', () => {
+                  if (clickTimeout) return;
+                  clickTimeout = setTimeout(() => clickTimeout = null, 200);
+                  
+                  allInfoWindowsRef.current.forEach(iw => iw.close());
+                  const infoWindow = new window.google.maps.InfoWindow({ content: infoContent });
+                  infoWindow.open(map, userMarker);
+                  allInfoWindowsRef.current.set(user._id, infoWindow);
+                });
+
+                allUserMarkersRef.current.set(user._id, userMarker);
+              } else {
+                // Just update position for existing marker
+                userMarker.setPosition(userPosition);
+              }
+
+              mapBounds.extend(userPosition);
+              hasValidLocation = true;
+            }
+
+            // Show destinations based on zoom level
+            if (shouldShowFeature(zoom, 'SHOW_DESTINATIONS') && destination) {
+              const destPosition = { lat: destination.latitude, lng: destination.longitude };
+              
+              let destMarker = allDestMarkersRef.current.get(user._id);
+              if (!destMarker) {
+                const destIconSize = zoom >= ZOOM_LEVELS.CITY ? 28 : 24;
+                
+                destMarker = new window.google.maps.Marker({
+                  position: destPosition,
+                  map,
+                  title: `${user.name} - Destination`,
+                  icon: { 
+                    url: 'http://maps.google.com/mapfiles/ms/icons/red-dot.png',
+                    scaledSize: new window.google.maps.Size(destIconSize, destIconSize),
+                  },
+                  zIndex: 900 + globalIndex,
+                  optimized: true,
+                });
+
+                // Add click listener for destination info
+                destMarker.addListener('click', () => {
+                  const destInfoWindow = new window.google.maps.InfoWindow({
+                    content: `
+                      <div style="padding: 8px; font-family: 'Inter', sans-serif;">
+                        <div style="font-weight: 600; color: #1f2937; margin-bottom: 4px;">${user.name}'s Destination</div>
+                        <div style="font-size: 12px; color: #6b7280;">
+                          📍 ${destination.latitude.toFixed(6)}, ${destination.longitude.toFixed(6)}
+                        </div>
+                        ${destination.name ? `<div style="font-size: 12px; color: #059669; margin-top: 4px;">${destination.name}</div>` : ''}
+                      </div>
+                    `
+                  });
+                  allInfoWindowsRef.current.forEach(iw => iw.close());
+                  destInfoWindow.open(map, destMarker);
+                });
+
+                allDestMarkersRef.current.set(user._id, destMarker);
+              } else {
+                destMarker.setPosition(destPosition);
+              }
+
+              mapBounds.extend(destPosition);
+            }
+
+            // Show routes only when zoomed in enough
+            if (shouldShowFeature(zoom, 'SHOW_ROUTES') && route?.points?.length) {
+              let polyline = allPolylinesRef.current.get(user._id);
+              if (!polyline) {
+                polyline = new window.google.maps.Polyline({
+                  path: route.points,
+                  strokeColor: route.isStraightLine ? '#7e0101ff' : '#FF0000',
+                  strokeOpacity: 0.6,
+                  strokeWeight: zoom >= ZOOM_LEVELS.STREET ? 4 : 3,
+                  map,
+                  zIndex: 100 + globalIndex,
+                });
+                allPolylinesRef.current.set(user._id, polyline);
+              }
+            }
+          });
+          resolve();
+        });
+      });
+    }
+  };
+
+  processUsers();
+
+  // Fit bounds only initially and when significantly changed
+  if (hasValidLocation && !hasInitiallyZoomedToUser) {
+    map.fitBounds(mapBounds, { padding: 60 });
+    setHasInitiallyZoomedToUser(true);
+  }
+
+}, [allUsersData, map, isTrackingAll, isTrackingArmed, hasInitiallyZoomedToUser, debouncedSearchFilter]);
 
 // 5. ADD: CSS for better label styling (add this after the component or in your CSS file)
 const labelStyles = `
@@ -727,24 +923,115 @@ useEffect(() => {
   }, []);
 
   // Memoized statistics
-  const statistics = useMemo(() => {
-    if (isTrackingAll) {
-      const totalUsers = allUsersData.length;
-      const activeUsers = allUsersData.filter(userData => userData.location).length;
-      const usersWithDestinations = allUsersData.filter(userData => userData.destination).length;
-      const usersWithRoutes = allUsersData.filter(userData => userData.route).length;
+const statistics = useMemo(() => {
+  if (isTrackingAll) {
+    const totalUsers = allUsersData.length;
+    const totalAvailable = users?.length || 0;
+    const activeUsers = allUsersData.filter(userData => userData.location).length;
+    const usersWithDestinations = allUsersData.filter(userData => userData.destination).length;
+    const usersWithRoutes = allUsersData.filter(userData => userData.route).length;
 
-      return { totalUsers, activeUsers, usersWithDestinations, usersWithRoutes };
-    } else {
-      const hasLocation = Boolean(userLocation);
-      const hasDestination = Boolean(destination);
-      const hasRoute = Boolean(route);
-      const speed = userLocation?.speed || 0;
+    // NEW: Trainer status calculations
+    let trainersAssignedToday = 0;
+    let trainersReached = 0;
+    let trainersOngoing = 0;
 
-      return { hasLocation, hasDestination, hasRoute, speed };
+    allUsersData.forEach(userData => {
+      const { destination, location } = userData;
+      
+      // Check if trainer has destination for today
+      if (destination && destination.date && isToday(destination.date)) {
+        trainersAssignedToday++;
+        
+        // Check if trainer has current location
+        if (location) {
+          const distance = calculateDistance(
+            location.latitude,
+            location.longitude,
+            destination.latitude,
+            destination.longitude
+          );
+          
+          // If within 250m, consider as reached
+          if (distance <= 250) {
+            trainersReached++;
+          } else {
+            trainersOngoing++;
+          }
+        }
+      }
+    });
+
+    return { 
+      totalUsers, 
+      totalAvailable,
+      activeUsers, 
+      usersWithDestinations, 
+      usersWithRoutes,
+      isLimited: totalAvailable > MAX_VISIBLE_USERS,
+      // NEW: Trainer status fields
+      trainersAssignedToday,
+      trainersReached,
+      trainersOngoing
+    };
+  } else {
+    const hasLocation = Boolean(userLocation);
+    const hasDestination = Boolean(destination);
+    const hasRoute = Boolean(route);
+    const speed = userLocation?.speed || 0;
+
+    // NEW: Single user trainer status
+    let trainerStatus = 'no_destination';
+    let distanceToDestination = null;
+
+    if (destination && destination.date && isToday(destination.date) && userLocation) {
+      distanceToDestination = calculateDistance(
+        userLocation.latitude,
+        userLocation.longitude,
+        destination.latitude,
+        destination.longitude
+      );
+      
+      trainerStatus = distanceToDestination <= 250 ? 'reached' : 'ongoing';
+    } else if (destination && destination.date && isToday(destination.date)) {
+      trainerStatus = 'assigned_no_location';
     }
-  }, [isTrackingAll, allUsersData, userLocation, destination, route]);
 
+    return { 
+      hasLocation, 
+      hasDestination, 
+      hasRoute, 
+      speed,
+      trainerStatus,
+      distanceToDestination
+    };
+  }
+}, [isTrackingAll, allUsersData, userLocation, destination, route, users?.length]);
+
+
+//performance warning
+const PerformanceWarning = React.memo(() => {
+  const userCount = users?.length || 0;
+  
+  if (userCount <= 100) return null;
+  
+  return (
+    <div className="bg-orange-50 border border-orange-200 rounded-lg p-3 mb-4">
+      <div className="flex items-start">
+        <svg className="w-5 h-5 text-orange-500 mt-0.5 mr-2" fill="currentColor" viewBox="0 0 20 20">
+          <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd"/>
+        </svg>
+        <div>
+          <p className="text-orange-800 font-medium text-sm">High User Count Detected</p>
+          <p className="text-orange-700 text-xs mt-1">
+            Showing {Math.min(userCount, MAX_VISIBLE_USERS)} of {userCount} users. 
+            Zoom in to see more details. Updates every {UPDATE_INTERVALS.MULTI_USER_HUGE/1000}s.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+});
   // Event handlers
   const handleAssignDestination = async () => {
     if (isTrackingAll) {
@@ -971,39 +1258,65 @@ useEffect(() => {
                           }
                         />
                         <UserStatCard
-                          title="Active Users"
-                          value={statistics.activeUsers}
-                          color="emerald"
-                          subtitle={`${Math.round((statistics.activeUsers / statistics.totalUsers) * 100) || 0}% online`}
-                          icon={
-                            <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"/>
-                            </svg>
-                          }
-                        />
-                        <UserStatCard
-                          title="With Destinations"
-                          value={statistics.usersWithDestinations}
-                          color="purple"
-                          icon={
-                            <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                              <path fillRule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clipRule="evenodd"/>
-                            </svg>
-                          }
-                        />
-                        <UserStatCard
-                          title="Active Routes"
-                          value={statistics.usersWithRoutes}
-                          color="amber"
-                          icon={
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
-                            </svg>
-                          }
-                        />
-                      </>
-                    ) : (
-                      <>
+                            title="Visible Users"
+                            value={`${statistics.totalUsers}/${statistics.totalAvailable}`}
+                            color="blue"
+                            subtitle={statistics.isLimited ? `Limited to ${MAX_VISIBLE_USERS}` : 'All visible'}
+                            icon={
+                              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                                <path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0z"/>
+                              </svg>
+                            }
+                          />
+                            <UserStatCard
+                              title="Active Users"
+                              value={statistics.activeUsers}
+                            color="emerald"
+                            subtitle={`${Math.round((statistics.activeUsers / statistics.totalUsers) * 100) || 0}% online`}
+                            icon={
+                              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"/>
+                              </svg>
+                            }
+                            />
+                                                        <UserStatCard
+                                  title="Assigned Today"
+                                  value={statistics.trainersAssignedToday}
+                                  color="amber"
+                                  subtitle="Trainers with destinations"
+                                  icon={
+                                    <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                                      <path fillRule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clipRule="evenodd"/>
+                                    </svg>
+                                  }
+                                />
+
+                                <UserStatCard
+                                  title="Reached Destination"
+                                  value={statistics.trainersReached}
+                                  color="purple"
+                                  subtitle="Within 250m of target"
+                                  icon={
+                                    <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-8.293l-3-3a1 1 0 00-1.414 0l-3 3a1 1 0 001.414 1.414L9 9.414V13a1 1 0 102 0V9.414l1.293 1.293a1 1 0 001.414-1.414z" clipRule="evenodd"/>
+                                    </svg>
+                                  }
+                                />
+
+                                <UserStatCard
+                                  title="En Route"
+                                  value={statistics.trainersOngoing}
+                                  color="blue"
+                                  subtitle="Traveling to destination"
+                                  icon={
+                                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 7l5 5-5 5M6 17l5-5-5-5"/>
+                                    </svg>
+                                  }
+                                />
+                                </>
+                                 ) : (
+                              <>
                       
                         <div className="bg-white border-2 border-dashed border-gray-300 rounded-xl p-4 text-center">
                        <p className="text-2xl font-bold text-gray-900">{statistics.speed.toFixed(2)}</p>             
